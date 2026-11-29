@@ -50,7 +50,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      statuses: write
+      checks: write
     concurrency:
       group: commitlint-base-${{ github.ref }}
       cancel-in-progress: false

@@ -32,7 +32,7 @@ function apiClient(token, apiUrl = process.env.GITHUB_API_URL || 'https://api.gi
     const response = await fetch(`${apiUrl}${path}`, {
       method,
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28' },
+        'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     if (!response.ok) throw new Error(`GitHub API ${method} ${path}: ${response.status}`);
@@ -40,9 +40,10 @@ function apiClient(token, apiUrl = process.env.GITHUB_API_URL || 'https://api.gi
   };
 }
 
-async function recheck({ event, repository, api, lint = lintRange, runUrl, log = console.log }) {
+async function recheck({ event, repository, api, lint = lintRange, runUrl, runId, attempt, log = console.log }) {
   if (event.deleted || !event.ref?.startsWith('refs/heads/')) return [];
   if (!/^[a-f0-9]{40}$/.test(event.after)) throw new Error('Invalid pushed SHA');
+  if (!runId || !attempt) throw new Error('Workflow run ID and attempt are required');
   const branch = event.ref.slice('refs/heads/'.length);
   const root = `/repos/${repository}`;
   const currentBase = async () => (await api('GET', `${root}/git/ref/heads/${encodeURIComponent(branch)}`)).object.sha;
@@ -58,52 +59,58 @@ async function recheck({ event, repository, api, lint = lintRange, runUrl, log =
   }
   const results = [];
   for (const candidate of pulls) {
-    let head;
-    const context = `commitlint/base-update/pr-${candidate.number}`;
-    const status = (state, description) => api('POST', `${root}/statuses/${head}`, {
-      state, context, description, target_url: runUrl,
-    });
+    let head = candidate.head?.sha;
+    let result;
     try {
       const pull = await api('GET', `${root}/pulls/${candidate.number}`);
       if (pull.state !== 'open' || pull.base.ref !== branch || !pull.head?.sha) continue;
       head = pull.head.sha;
-      if (await currentBase() !== event.after) throw new Error('Base changed before validation');
-      await status('pending', `Checking PR #${pull.number} against base ${event.after}`);
-      const result = lint(event.after, head);
-      const fresh = await api('GET', `${root}/pulls/${pull.number}`);
-      if (fresh.state !== 'open' || fresh.head.sha !== head || fresh.base.ref !== branch ||
-          await currentBase() !== event.after) throw new Error('PR or base changed during validation');
-      await status(result.valid ? 'success' : 'failure',
-        `Base ${event.after.slice(0, 12)}; range ${result.mergeBase.slice(0, 12)}..${head.slice(0, 12)}`);
-      results.push({ number: pull.number, head, base: event.after, ...result });
-      log(`PR #${pull.number}: ${result.valid ? 'success' : 'failure'} (${result.mergeBase}..${head}; base ${event.after})`);
-    } catch (error) {
-      if (head) {
-        try {
-          const fresh = await api('GET', `${root}/pulls/${candidate.number}`);
-          if (fresh.state === 'open' && fresh.head.sha === head && fresh.base.ref === branch &&
-              await currentBase() === event.after) {
-            await status('error', 'Could not validate current PR range; see base-update run');
-          }
-        } catch (reportError) {
-          log(`PR #${candidate.number}: unable to report error status: ${reportError.message}`);
-        }
+      if (await currentBase() !== event.after) {
+        result = { conclusion: 'neutral', detail: 'Base push superseded before validation' };
+      } else {
+        const evaluated = lint(event.after, head);
+        // Read the PR after the awaited ref lookup. Publication is still not atomic.
+        const baseNow = await currentBase();
+        const fresh = await api('GET', `${root}/pulls/${pull.number}`);
+        const superseded = fresh.state !== 'open' || fresh.head.sha !== head ||
+          fresh.base.ref !== branch || baseNow !== event.after;
+        result = { ...evaluated, conclusion: superseded ? 'neutral' : evaluated.valid ? 'success' : 'failure',
+          detail: superseded ? 'Validation snapshot superseded' : 'Commit range evaluated' };
       }
-      results.push({ number: candidate.number, error: error.message });
-      log(`PR #${candidate.number}: ${error.message}`);
+    } catch (error) {
+      result = { conclusion: 'failure', error: error.message, detail: 'Could not validate the snapshot' };
     }
+    try {
+      if (!/^[a-f0-9]{40}$/.test(head || '')) throw new Error('No verified PR head to report');
+      // Unique informational snapshots cannot overwrite another run's result.
+      // Create only terminal checks, so cancellation/retargeting cannot strand a pending check.
+      await api('POST', `${root}/check-runs`, {
+        name: `commitlint/base-update/pr-${candidate.number}/run-${runId}-${attempt}`,
+        head_sha: head, status: 'completed', conclusion: result.conclusion,
+        details_url: runUrl,
+        output: { title: result.detail, summary:
+          `PR #${candidate.number}; base ${branch} at ${event.after}; head ${head}.` +
+          (result.mergeBase ? ` Range ${result.mergeBase}..${head}.` : '') +
+          (result.error ? ` Validation error: ${result.error}.` : '') +
+          ' Informational snapshot only; the existing PR commitlint check remains authoritative.' },
+      });
+    } catch (error) {
+      result.error = `Result reporting failed: ${error.message}`;
+    }
+    results.push({ number: candidate.number, head, base: event.after, ...result });
+    log(`PR #${candidate.number}: ${result.conclusion} for base ${event.after}, head ${head}`);
   }
-  if (results.some(result => result.error || !result.valid)) {
+  if (results.some(result => result.error || result.conclusion === 'failure')) {
     throw new Error(`Base-update validation failed: ${JSON.stringify(results)}`);
   }
-  log(`Rechecked ${results.length} open PRs targeting ${branch}`);
+  log(`Rechecked ${results.length} open PR snapshots targeting ${branch}`);
   return results;
 }
 
 if (require.main === module) {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   recheck({ event, repository: process.env.GITHUB_REPOSITORY,
-    api: apiClient(process.env.GH_TOKEN),
+    api: apiClient(process.env.GH_TOKEN), runId: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
     runUrl: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`,
   }).catch(error => { console.error(error.message); process.exitCode = 1; });
 }

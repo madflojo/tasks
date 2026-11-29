@@ -12,14 +12,14 @@ const pr = (number = 1) => ({ number, state: 'open', base: { ref: 'main' }, head
 
 function fixture({ pulls = [pr()], lint = () => ({ valid: true, mergeBase: base }), override } = {}) {
   const calls = [];
-  const statuses = [];
+  const checks = [];
   const api = async (method, path, body) => {
     calls.push({ method, path, body });
     if (override) {
       const response = override(method, path, body, calls);
       if (response !== undefined) return response;
     }
-    if (method === 'POST') { statuses.push({ path, ...body }); return {}; }
+    if (method === 'POST') { checks.push({ path, ...body }); return { id: checks.length }; }
     if (path.includes('/git/ref/')) return { object: { sha: base } };
     if (path.includes('?')) {
       const page = Number(new URL('https://example.com' + path).searchParams.get('page'));
@@ -27,45 +27,47 @@ function fixture({ pulls = [pr()], lint = () => ({ valid: true, mergeBase: base 
     }
     return pulls.find(p => path.endsWith(`/pulls/${p.number}`));
   };
-  return { calls, statuses, run: (event = { ref: 'refs/heads/main', after: base }) => recheck({
-    event, repository: 'madflojo/tasks', api, lint, runUrl: 'https://example.com/run', log: () => {},
+  return { calls, checks, run: (event = { ref: 'refs/heads/main', after: base }, runId = '123') => recheck({
+    event, repository: 'madflojo/tasks', api, lint, runUrl: 'https://example.com/run',
+    runId, attempt: '1', log: () => {},
   }) };
 }
 
-test('push paginates all matching PRs and reports each exact head', async () => {
+test('push paginates all PRs and creates only completed snapshot checks on exact heads', async () => {
   const f = fixture({ pulls: Array.from({ length: 101 }, (_, i) => pr(i + 1)) });
   const results = await f.run();
   assert.equal(results.length, 101);
   assert.equal(f.calls.filter(c => c.path.includes('?')).length, 2);
-  assert.equal(f.statuses.length, 202);
-  assert.ok(f.statuses.every(s => s.path.endsWith(head)));
-  assert.equal(f.statuses.at(-1).context, 'commitlint/base-update/pr-101');
+  assert.equal(f.checks.length, 101);
+  assert.ok(f.checks.every(c => c.path.endsWith('/check-runs') && c.status === 'completed' && c.head_sha === head));
+  assert.equal(f.checks.at(-1).name, 'commitlint/base-update/pr-101/run-123-1');
+  assert.ok(f.checks.every(c => c.output.summary.includes(base) && c.output.summary.includes(head)));
 });
 
-test('same head on different PRs gets distinct contexts', async () => {
+test('shared heads on different bases and later runs never reuse a check name', async () => {
   const f = fixture({ pulls: [pr(1), { ...pr(2), base: { ref: 'release' } }] });
   await f.run();
   await f.run({ ref: 'refs/heads/release', after: base });
-  assert.deepEqual([...new Set(f.statuses.map(s => s.context))],
-    ['commitlint/base-update/pr-1', 'commitlint/base-update/pr-2']);
+  await f.run(undefined, '124');
+  assert.equal(new Set(f.checks.map(c => c.name)).size, 3);
 });
 
-test('fork PRs are linted as objects, without relying on fork permissions', async () => {
+test('fork PRs are linted without checking out the fork', async () => {
   const f = fixture({ pulls: [{ ...pr(), head: { sha: head, repo: { full_name: 'other/fork' } } }] });
   await f.run();
-  assert.equal(f.statuses.at(-1).state, 'success');
+  assert.equal(f.checks[0].conclusion, 'success');
 });
 
-test('invalid lint fails its status but does not prevent remaining evaluations', async () => {
+test('invalid lint fails its check and continues remaining evaluations', async () => {
   let count = 0;
   const f = fixture({ pulls: [pr(1), pr(2)], lint: () => ({ valid: ++count !== 1, mergeBase: base }) });
   await assert.rejects(f.run(), /validation failed/);
   assert.equal(count, 2);
-  assert.deepEqual(f.statuses.map(s => s.state), ['pending', 'failure', 'pending', 'success']);
+  assert.deepEqual(f.checks.map(c => c.conclusion), ['failure', 'success']);
 });
 
 for (const fault of ['head moves', 'retargeted', 'closed', 'base moves', 'tool failure', 'API failure']) {
-  test(`${fault} never reports a successful stale result`, async () => {
+  test(`${fault} cannot leave a pending check or publish a stale success`, async () => {
     let gets = 0;
     let bases = 0;
     const f = fixture({
@@ -81,37 +83,39 @@ for (const fault of ['head moves', 'retargeted', 'closed', 'base moves', 'tool f
         }
       },
     });
-    await assert.rejects(f.run(), /validation failed/);
-    assert.deepEqual(f.statuses.map(s => s.state),
-      ['tool failure'].includes(fault) ? ['pending', 'error'] : ['pending']);
+    const failed = ['tool failure', 'API failure'].includes(fault);
+    if (failed) await assert.rejects(f.run(), /validation failed/);
+    else await f.run();
+    assert.equal(f.checks.length, 1);
+    assert.equal(f.checks[0].status, 'completed');
+    assert.equal(f.checks[0].conclusion, failed ? 'failure' : 'neutral');
   });
 }
 
-test('one API/reporting failure does not abandon other PRs', async () => {
+test('a reporting failure does not abandon remaining PRs', async () => {
   const f = fixture({ pulls: [pr(1), pr(2)], override: (method, path, body) => {
-    if (method === 'POST' && body.context.endsWith('pr-1')) throw new Error('status denied');
+    if (method === 'POST' && body.name.includes('/pr-1/')) throw new Error('check denied');
   } });
   await assert.rejects(f.run(), /validation failed/);
-  assert.equal(f.statuses.at(-1).context, 'commitlint/base-update/pr-2');
-  assert.equal(f.statuses.at(-1).state, 'success');
+  assert.equal(f.checks.at(-1).conclusion, 'success');
 });
 
-test('empty, superseded, deleted and tag pushes do not report statuses', async () => {
+test('empty, superseded, deleted and tag pushes do not create checks', async () => {
   for (const event of [undefined, { ref: 'refs/heads/main', after: next },
     { ref: 'refs/heads/main', deleted: true }, { ref: 'refs/tags/v1', after: base }]) {
     const f = fixture({ pulls: [] });
     assert.deepEqual(await f.run(event), []);
-    assert.equal(f.statuses.length, 0);
+    assert.equal(f.checks.length, 0);
   }
 });
 
-test('branch names with slashes are encoded and stale candidates are refreshed', async () => {
+test('branch names with slashes are encoded and retargeted list entries are refreshed', async () => {
   const f = fixture({ pulls: [pr()] });
   assert.deepEqual(await f.run({ ref: 'refs/heads/release/next', after: base }), []);
   assert.ok(f.calls.some(c => c.path.includes('base=release%2Fnext')));
 });
 
-test('API failure is surfaced instead of an empty successful sweep', async () => {
+test('initial API failure is an evidence gap, never an empty successful sweep', async () => {
   const f = fixture({ override: () => { throw new Error('403'); } });
   await assert.rejects(f.run(), /403/);
 });
@@ -121,6 +125,15 @@ test('API client checks HTTP errors', async () => {
   global.fetch = async () => ({ ok: false, status: 403 });
   try { await assert.rejects(apiClient('test', 'https://example.com')('GET', '/pulls'), /403/); }
   finally { global.fetch = original; }
+});
+
+test('late older publication cannot replace a newer check, even after final freshness reads', async () => {
+  const f = fixture();
+  await f.run(undefined, 'newer');
+  await f.run(undefined, 'older');
+  assert.notEqual(f.checks[0].name, f.checks[1].name);
+  assert.equal(f.checks[0].name, 'commitlint/base-update/pr-1/run-newer-1');
+  assert.ok(f.calls.filter(c => c.method === 'POST').every(c => c.path.endsWith('/check-runs')));
 });
 
 test('real git ranges change from failing to passing as base absorbs a commit; PR config is never checked out', () => {
@@ -149,18 +162,4 @@ test('real git ranges change from failing to passing as base absorbs a commit; P
     assert.equal(readFileSync(join(dir, '.commitlintrc.yaml'), 'utf8'), config);
     assert.throws(() => lintRange(base, tip, dir));
   } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('an older retargeted run cannot overwrite a newer base result', async () => {
-  let gets = 0;
-  let f;
-  f = fixture({ override: (method, path) => {
-    if (method === 'GET' && path.endsWith('/pulls/1') && ++gets >= 2) {
-      if (gets === 2) f.statuses.push({ state: 'success', context: 'commitlint/base-update/pr-1', source: 'new-base-run' });
-      return { ...pr(), base: { ref: 'release' } };
-    }
-  } });
-  await assert.rejects(f.run(), /validation failed/);
-  assert.deepEqual(f.statuses.map(s => s.state), ['pending', 'success']);
-  assert.equal(f.statuses.at(-1).source, 'new-base-run');
 });

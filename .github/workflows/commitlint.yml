@@ -1,0 +1,76 @@
+name: Lint Commit Messages
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  commitlint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Install locked commitlint tools
+        run: |
+          mkdir "$RUNNER_TEMP/commitlint"
+          cp .github/commitlint/package.json .github/commitlint/package-lock.json "$RUNNER_TEMP/commitlint/"
+          (cd "$RUNNER_TEMP/commitlint" && npm ci --ignore-scripts --no-audit --no-fund)
+      - name: Test base-update handling
+        env:
+          NODE_PATH: ${{ runner.temp }}/commitlint/node_modules
+        run: node --test .github/commitlint/*.test.cjs
+      - name: Lint the full pull request commit range
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          NODE_PATH: ${{ runner.temp }}/commitlint/node_modules
+        run: |
+          git cat-file -e "$BASE_SHA^{commit}"
+          git cat-file -e "$HEAD_SHA^{commit}"
+          MERGE_BASE=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          node "$RUNNER_TEMP/commitlint/node_modules/@commitlint/cli/cli.js" \
+            --config .commitlintrc.yaml --from "$MERGE_BASE" --to "$HEAD_SHA" --verbose
+
+  recheck-base:
+    if: github.event_name == 'push' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: write
+    concurrency:
+      group: commitlint-base-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      # Use only the pushed base's code and tools with the write-capable token.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.after }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Install locked commitlint tools
+        run: |
+          mkdir "$RUNNER_TEMP/commitlint"
+          cp .github/commitlint/package.json .github/commitlint/package-lock.json "$RUNNER_TEMP/commitlint/"
+          (cd "$RUNNER_TEMP/commitlint" && npm ci --ignore-scripts --no-audit --no-fund)
+      - name: Recheck pull requests targeting the pushed branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_PATH: ${{ runner.temp }}/commitlint/node_modules
+        run: node .github/commitlint/recheck.cjs

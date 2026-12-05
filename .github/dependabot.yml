@@ -4,13 +4,13 @@ updates:
   - package-ecosystem: gomod
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     commit-message:
       prefix: chore
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
     ignore:
       - dependency-name: github/gh-aw-actions/setup
     commit-message:
@@ -21,7 +21,7 @@ updates:
   - package-ecosystem: npm
     directory: /.github/commitlint
     schedule:
-      interval: weekly
+      interval: daily
     commit-message:
       prefix: ci
       include: scope

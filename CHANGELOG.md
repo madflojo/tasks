@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.3](https://github.com/madflojo/tasks/compare/v1.3.2...v1.3.3) (2026-12-05)
+
+
+### Tests
+
+* **scheduler:** cover Stop removing all tasks - Testing Hunter ([bd17b6c](https://github.com/madflojo/tasks/commit/bd17b6c95dc93427393bd73a77b37c0fc64f273f))
+
+
+### Continuous Integration
+
+* **dependabot:** check for updates daily ([9c130cd](https://github.com/madflojo/tasks/commit/9c130cd66f49f6d3cb3228377b9e6d1d1e10b947))
+* **deps:** bump actions/setup-go from 7.0.0 to 7.1.0 ([53f0e92](https://github.com/madflojo/tasks/commit/53f0e9265aa34605a47f7c589e2f28946ad31136))
+* standardize repository maintenance ([c29340c](https://github.com/madflojo/tasks/commit/c29340c151dda213d1b45242fd6740fad5238be3))
+
 ## [1.3.2](https://github.com/madflojo/tasks/compare/v1.3.1...v1.3.2) (2026-11-01)
 
 

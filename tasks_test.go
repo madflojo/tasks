@@ -18,13 +18,6 @@ const (
 	testNoRunTimeout = 150 * time.Millisecond
 )
 
-type executionTestCase struct {
-	id        string
-	ctx       context.Context
-	task      *Task
-	callsFunc bool
-}
-
 func TestAddValidation(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -206,210 +199,83 @@ func TestAddWithIDRejectsDuplicateID(t *testing.T) {
 }
 
 func TestTaskExecution(t *testing.T) {
-	// Create a base scheduler to use
-	scheduler := New()
-	defer scheduler.Stop()
-
-	cases := []struct {
-		name string
-		new  func(*testing.T) executionTestCase
+	for _, tc := range []struct {
+		name         string
+		withContext  bool
+		returnsError bool
 	}{
-		{
-			name: "Valid Task",
-			new: func(_ *testing.T) executionTestCase {
-				ctx, cancel := context.WithCancel(context.Background())
-				return executionTestCase{
-					ctx:       ctx,
-					callsFunc: true,
-					task: &Task{
-						Interval: testInterval,
-						TaskFunc: func() error { return fmt.Errorf("fake error") },
-						ErrFunc: func(e error) {
-							if e != nil {
-								cancel()
-							}
-						},
-					},
+		{"TaskFunc success", false, false},
+		{"TaskFunc error", false, true},
+		{"FuncWithTaskContext success", true, false},
+		{"FuncWithTaskContext error", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheduler := newTestScheduler(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			const id = "execution"
+			wantErr := errors.New("task failed")
+			called := make(chan TaskContext, 1)
+			handled := make(chan struct {
+				ctx TaskContext
+				err error
+			}, 1)
+			invoke := func(taskCtx TaskContext) error {
+				select {
+				case called <- taskCtx:
+				default:
 				}
-			},
-		},
-		{
-			name: "Valid Task with TaskContext",
-			new: func(t *testing.T) executionTestCase {
-				ctx, cancel := context.WithCancel(context.Background())
-				task := &Task{
-					Interval:    testInterval,
-					TaskContext: TaskContext{Context: ctx},
-					FuncWithTaskContext: func(taskCtx TaskContext) error {
-						if taskCtx.Context != ctx {
-							t.Logf("TaskContext.Context does not match expected context")
-							// return with no error to trigger a timeout failure
-							return nil
-						}
-						return fmt.Errorf("fake error")
-					},
-					ErrFuncWithTaskContext: func(taskCtx TaskContext, e error) {
-						if taskCtx.Context == ctx && e != nil {
-							cancel()
-						}
-						if taskCtx.Context.Err() != context.Canceled {
-							t.Errorf("TaskContext.Context should be canceled")
-						}
-					},
+				cancel()
+				if tc.returnsError {
+					return wantErr
 				}
-
-				return executionTestCase{
-					ctx:       ctx,
-					task:      task,
-					callsFunc: true,
+				return nil
+			}
+			handle := func(taskCtx TaskContext, err error) {
+				select {
+				case handled <- struct {
+					ctx TaskContext
+					err error
+				}{taskCtx, err}:
+				default:
 				}
-			},
-		},
-		{
-			name: "Cancel a Task before it's called",
-			new: func(_ *testing.T) executionTestCase {
-				ctx, cancel := context.WithCancel(context.Background())
-				return executionTestCase{
-					ctx: ctx,
-					task: &Task{
-						Interval:    testInterval,
-						StartAfter:  time.Now().Add(testStartDelay),
-						TaskContext: TaskContext{Context: ctx},
-						TaskFunc: func() error {
-							cancel()
-							return nil
-						},
-					},
-				}
-			},
-		},
-		{
-			name: "Only call ErrFunc if error",
-			new: func(t *testing.T) executionTestCase {
-				ctx, cancel := context.WithCancel(context.Background())
-				return executionTestCase{
-					ctx:       ctx,
-					callsFunc: true,
-					task: &Task{
-						Interval: testInterval,
-						TaskFunc: func() error {
-							cancel()
-							return nil
-						},
-						ErrFunc: func(error) {
-							t.Errorf("ErrFunc should not be called")
-						},
-					},
-				}
-			},
-		},
-		{
-			name: "Only call ErrFuncWithTaskContext if error",
-			new: func(t *testing.T) executionTestCase {
-				ctx, cancel := context.WithCancel(context.Background())
-				return executionTestCase{
-					ctx:       ctx,
-					callsFunc: true,
-					task: &Task{
-						Interval:    testInterval,
-						TaskContext: TaskContext{Context: ctx},
-						FuncWithTaskContext: func(_ TaskContext) error {
-							cancel()
-							return nil
-						},
-						ErrFuncWithTaskContext: func(_ TaskContext, _ error) {
-							t.Errorf("ErrFuncWithTaskContext should not be called")
-						},
-					},
-				}
-			},
-		},
-		{
-			name: "Validate TaskContext ID",
-			new: func(t *testing.T) executionTestCase {
-				ctx, cancel := context.WithCancel(context.Background())
-				const id = "test-id"
-				return executionTestCase{
-					id:        id,
-					ctx:       ctx,
-					callsFunc: true,
-					task: &Task{
-						Interval:    testInterval,
-						TaskContext: TaskContext{Context: ctx},
-						FuncWithTaskContext: func(taskCtx TaskContext) error {
-							if taskCtx.ID() != id {
-								t.Errorf("TaskContext.ID does not match expected ID")
-							}
-							cancel()
-							return nil
-						},
-					},
-				}
-			},
-		},
-		{
-			name: "Verify StartAfter time is respected",
-			new: func(t *testing.T) executionTestCase {
-				ctx, cancel := context.WithCancel(context.Background())
-				startAfter := time.Now().Add(testStartDelay)
-				return executionTestCase{
-					ctx:       ctx,
-					callsFunc: true,
-					task: &Task{
-						Interval:    testInterval,
-						StartAfter:  startAfter,
-						TaskContext: TaskContext{Context: ctx},
-						FuncWithTaskContext: func(_ TaskContext) error {
-							if time.Now().Before(startAfter) {
-								t.Errorf("Task should not have been called before StartAfter time")
-								return nil
-							}
-							cancel()
-							return nil
-						},
-					},
-				}
-			},
-		},
-	}
-
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			tc := testCase.new(t)
-			var err error
-			id := tc.id
-
-			if tc.id != "" {
-				err = scheduler.AddWithID(tc.id, tc.task)
+			}
+			task := &Task{Interval: testInterval, RunOnce: true, TaskContext: TaskContext{Context: ctx}}
+			if tc.withContext {
+				task.FuncWithTaskContext = invoke
+				task.ErrFuncWithTaskContext = handle
 			} else {
-				id, err = scheduler.Add(tc.task)
+				task.TaskFunc = func() error { return invoke(TaskContext{}) }
+				task.ErrFunc = func(err error) { handle(TaskContext{}, err) }
 			}
-			if err != nil {
-				t.Errorf("Unexpected errors when scheduling a task - %s", err)
+			if err := scheduler.AddWithID(id, task); err != nil {
+				t.Fatal(err)
 			}
-			defer scheduler.Del(id)
-
-			// Cancel the task if it's not supposed to be called
-			if !tc.callsFunc {
-				scheduler.Del(id)
-			}
-
-			timeout := testTimeout
-			if !tc.callsFunc {
-				timeout = testNoRunTimeout
-			}
-
+			// RunOnce deletion follows both callbacks, so all observations are final.
+			eventually(t, testTimeout, func() bool {
+				_, err := scheduler.Lookup(id)
+				return errors.Is(err, ErrTaskNotFound)
+			}, "task execution lifecycle did not finish")
 			select {
-			case <-tc.ctx.Done():
-				if tc.callsFunc {
-					return
+			case got := <-called:
+				if tc.withContext && (got.Context != ctx || got.ID() != id) {
+					t.Fatalf("callback context = %+v, want original context and ID %q", got, id)
 				}
-				t.Errorf("Task was executed when it should not have been")
-			case <-time.After(timeout):
-				if !tc.callsFunc {
-					return
+			default:
+				t.Fatal("task callback did not run")
+			}
+			select {
+			case got := <-handled:
+				if !tc.returnsError || got.err != wantErr {
+					t.Fatalf("error callback received %v, returnsError=%t", got.err, tc.returnsError)
 				}
-				t.Errorf("Task did not execute within %s", timeout)
+				if tc.withContext && (got.ctx.Context != ctx || got.ctx.ID() != id || got.ctx.Context.Err() != context.Canceled) {
+					t.Fatalf("error callback did not receive canceled original context and ID %q", id)
+				}
+			default:
+				if tc.returnsError {
+					t.Fatal("error callback did not run")
+				}
 			}
 		})
 	}
@@ -523,119 +389,58 @@ func TestDelIsIdempotent(t *testing.T) {
 }
 
 func TestScheduler(t *testing.T) {
-	// Create a base scheduler to use
-	scheduler := New()
-	defer scheduler.Stop()
-
-	t.Run("Verify Tasks Run when Added", func(t *testing.T) {
-		// Channel for orchestrating when the task ran
-		doneCh := make(chan struct{}, 6)
-
-		// Setup A task
-		id, err := scheduler.Add(&Task{
-			Interval: testInterval,
-			TaskFunc: func() error {
-				doneCh <- struct{}{}
-				return nil
-			},
-			ErrFunc: func(_ error) {},
-		})
-		if err != nil {
-			t.Errorf("Unexpected errors when scheduling a valid task - %s", err)
-		}
-		defer scheduler.Del(id)
-
-		// Make sure it runs especially when we want it too
-		for i := 0; i < 6; i++ {
-			select {
-			case <-doneCh:
-				continue
-			case <-time.After(testTimeout):
-				t.Errorf(
-					"Scheduler failed to execute the scheduled tasks %d run within %v",
-					i,
-					testTimeout,
-				)
-			}
-		}
-	})
-
-	t.Run("Verify TasksWithContext Run when Added", func(t *testing.T) {
-		// Channel for orchestrating when the task ran
-		doneCh := make(chan struct{}, 6)
-
-		// User-defined context
-		ctx, cancel := context.WithCancel(context.Background())
-
-		// Setup A task
-		id, err := scheduler.Add(&Task{
-			Interval:    testInterval,
-			TaskContext: TaskContext{Context: ctx},
-			FuncWithTaskContext: func(_ TaskContext) error {
-				cancel()
-				return fmt.Errorf("Fake Error")
-			},
-			ErrFuncWithTaskContext: func(ctx TaskContext, _ error) {
-				if ctx.Context != nil && ctx.Context.Err() == context.Canceled {
-					doneCh <- struct{}{}
+	for _, withContext := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recurring context=%t", withContext), func(t *testing.T) {
+			scheduler := newTestScheduler(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			ran := make(chan TaskContext, 6)
+			signal := func(taskCtx TaskContext) {
+				select {
+				case ran <- taskCtx:
+				default:
 				}
-			},
-		})
-		if err != nil {
-			t.Errorf("Unexpected errors when scheduling a valid task - %s", err)
-		}
-		defer scheduler.Del(id)
-
-		// Make sure it runs especially when we want it too
-		for i := 0; i < 6; i++ {
-			select {
-			case <-doneCh:
-				continue
-			case <-time.After(testTimeout):
-				t.Errorf(
-					"Scheduler failed to execute the scheduled tasks %d run within %v",
-					i,
-					testTimeout,
-				)
 			}
-		}
-	})
-
-	t.Run("Verify StartAfter works as expected", func(t *testing.T) {
-		// Channel for orchestrating when the task ran
-		doneCh := make(chan struct{}, 1)
-
-		// Create a Start time
-		sa := time.Now().Add(testStartDelay)
-
-		// Setup A task
-		id, err := scheduler.Add(&Task{
-			Interval:   testInterval,
-			StartAfter: sa,
-			TaskFunc: func() error {
-				doneCh <- struct{}{}
-				return nil
-			},
-			ErrFunc: func(_ error) {},
+			task := &Task{Interval: testInterval}
+			if withContext {
+				task.TaskContext.Context = ctx
+				task.FuncWithTaskContext = func(TaskContext) error {
+					cancel()
+					return errors.New("recurring error")
+				}
+				task.ErrFuncWithTaskContext = func(taskCtx TaskContext, _ error) { signal(taskCtx) }
+			} else {
+				task.TaskFunc = func() error { signal(TaskContext{}); return nil }
+			}
+			id := mustAddTask(t, scheduler, task)
+			for i := 0; i < 6; i++ {
+				select {
+				case got := <-ran:
+					if withContext && (got.Context != ctx || got.ID() != id || got.Context.Err() != context.Canceled) {
+						t.Fatalf("run %d did not preserve canceled user context and task ID", i+1)
+					}
+				case <-time.After(testTimeout):
+					t.Fatalf("received %d of 6 recurring executions", i)
+				}
+			}
 		})
-		if err != nil {
-			t.Errorf("Unexpected errors when scheduling a valid task - %s", err)
-		}
-		defer scheduler.Del(id)
+	}
 
-		// Make sure it runs especially when we want it too
+	t.Run("StartAfter starts the interval schedule", func(t *testing.T) {
+		scheduler := newTestScheduler(t)
+		startAfter := time.Now().Add(testStartDelay)
+		ran := make(chan time.Time, 1)
+		mustAddTask(t, scheduler, &Task{
+			Interval: testInterval, StartAfter: startAfter, RunOnce: true,
+			TaskFunc: func() error { ran <- time.Now(); return nil },
+		})
 		select {
-		case <-doneCh:
-			if time.Now().Before(sa) {
-				t.Errorf(
-					"Task executed before the defined start time now %s, supposed to be %s",
-					time.Now().String(),
-					sa.String(),
-				)
+		case at := <-ran:
+			if earliest := startAfter.Add(testInterval); at.Before(earliest) {
+				t.Fatalf("task ran at %s, before StartAfter plus interval %s", at, earliest)
 			}
-			return
 		case <-time.After(testTimeout):
-			t.Errorf("Scheduler failed to execute the scheduled tasks within %s", testTimeout)
+			t.Fatal("delayed task did not execute")
 		}
 	})
 }
@@ -673,50 +478,22 @@ func TestSchedulerDoesntRun(t *testing.T) {
 	})
 
 	t.Run("Verify Tasks Dont run when Deleted", func(t *testing.T) {
-		// Channel for orchestrating when the task ran
-		doneCh := make(chan struct{}, 6)
-
-		// Setup A task
-		id, err := scheduler.Add(&Task{
+		ran := make(chan struct{}, 6)
+		id := mustAddTask(t, scheduler, &Task{
 			Interval: testInterval,
 			TaskFunc: func() error {
-				doneCh <- struct{}{}
+				select {
+				case ran <- struct{}{}:
+				default:
+				}
 				return nil
 			},
-			ErrFunc: func(_ error) {},
 		})
-		if err != nil {
-			t.Errorf("Unexpected errors when scheduling a valid task - %s", err)
+		for i := 0; i < 3; i++ {
+			waitForSignal(t, ran, testTimeout, "task did not complete three runs before deletion")
 		}
-		defer scheduler.Del(id)
-
-		// Make sure it runs especially when we want it too
-		for i := 0; i < 6; i++ {
-			timeout := testTimeout
-			if i > 2 {
-				timeout = testNoRunTimeout
-			}
-
-			select {
-			case <-doneCh:
-				if i == 2 {
-					scheduler.Del(id)
-				}
-				if i > 2 {
-					t.Errorf("Task should not have exceeded 2, count is %d", i)
-				}
-				continue
-			case <-time.After(timeout):
-				if i > 2 {
-					return
-				}
-				t.Errorf(
-					"Scheduler failed to execute the scheduled tasks %d run within %v",
-					i,
-					timeout,
-				)
-			}
-		}
+		scheduler.Del(id)
+		assertNoSignal(t, ran, testNoRunTimeout, "task executed after deletion")
 	})
 
 	t.Run("Verify Tasks Dont run when Deleted during execution", func(t *testing.T) {
@@ -832,120 +609,56 @@ func TestStartAfterTimerLifecycle(t *testing.T) {
 }
 
 func TestSchedulerExtras(t *testing.T) {
-	// Create a base scheduler to use
-	scheduler := New()
-	defer scheduler.Stop()
-
-	t.Run("Verify RunOnce works as expected", func(t *testing.T) {
-		// Channel for orchestrating when the task ran
-		doneCh := make(chan struct{}, 2)
-
-		// Setup A task
-		id, err := scheduler.Add(&Task{
-			Interval: testInterval,
-			RunOnce:  true,
-			TaskFunc: func() error {
-				doneCh <- struct{}{}
-				return nil
-			},
-			ErrFunc: func(_ error) {},
-		})
-		if err != nil {
-			t.Errorf("Unexpected errors when scheduling a valid task - %s", err)
-		}
-		defer scheduler.Del(id)
-
-		// Make sure it runs especially when we want it too
-		for i := 0; i < 6; i++ {
-			timeout := testTimeout
-			if i >= 1 {
-				timeout = testNoRunTimeout
-			}
-
+	scheduler := newTestScheduler(t)
+	ran := make(chan struct{}, 2)
+	id := mustAddTask(t, scheduler, &Task{
+		Interval: testInterval, RunOnce: true,
+		TaskFunc: func() error {
 			select {
-			case <-doneCh:
-				if i >= 1 {
-					t.Errorf("Task should not have exceeded 1, count is %d", i)
-				}
-				continue
-			case <-time.After(timeout):
-				if i == 1 {
-					return
-				}
-				t.Errorf(
-					"Scheduler failed to execute the scheduled tasks %d run within %v",
-					i,
-					timeout,
-				)
+			case ran <- struct{}{}:
+			default:
 			}
-		}
+			return nil
+		},
 	})
-
-	t.Run("Test ErrFunc gets called on errors", func(t *testing.T) {
-		// Create a channel to signal function exec
-		doneCh := make(chan struct{}, 1)
-
-		// Add task
-		id, err := scheduler.Add(&Task{
-			Interval: testInterval,
-			TaskFunc: func() error { return fmt.Errorf("Errors are bad") },
-			ErrFunc:  func(_ error) { doneCh <- struct{}{} },
-		})
-		if err != nil {
-			t.Errorf("Unexpected errors when scheduling a valid task - %s", err)
-		}
-		defer scheduler.Del(id)
-
-		waitForSignal(t, doneCh, testTimeout, "Error function was not called when an error occurred")
-	})
+	waitForSignal(t, ran, testTimeout, "RunOnce task did not execute")
+	eventually(t, testTimeout, func() bool {
+		_, err := scheduler.Lookup(id)
+		return errors.Is(err, ErrTaskNotFound)
+	}, "RunOnce task did not self delete")
+	assertNoSignal(t, ran, testNoRunTimeout, "RunOnce task executed more than once")
 }
 
 func TestSingleInstance(t *testing.T) {
-	scheduler := New()
-	defer scheduler.Stop()
-
-	var concurrentRuns int32
-	var completedRuns int32
-	doneCh := make(chan struct{}, 4)
-	errCh := make(chan error, 1)
-
-	id, err := scheduler.Add(&Task{
-		Interval:          testInterval,
-		RunSingleInstance: true,
+	scheduler := newTestScheduler(t)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	var runs int32
+	ran := make(chan struct{}, 4)
+	mustAddTask(t, scheduler, &Task{
+		Interval: testInterval, RunSingleInstance: true,
 		TaskFunc: func() error {
-			currentRuns := atomic.AddInt32(&concurrentRuns, 1)
-			if currentRuns > 1 {
-				return fmt.Errorf("task ran concurrently, count %d", currentRuns)
+			if atomic.AddInt32(&runs, 1) == 1 {
+				started <- struct{}{}
+				<-release
 			}
-			atomic.AddInt32(&completedRuns, 1)
-
-			// Keep the task running long enough for overlapping ticks to be skipped.
-			<-time.After(testInterval + testInterval/4)
-
-			atomic.AddInt32(&concurrentRuns, -1)
-			doneCh <- struct{}{}
+			select {
+			case ran <- struct{}{}:
+			default:
+			}
 			return nil
 		},
-		ErrFunc: func(e error) {
-			errCh <- e
-		},
 	})
-	if err != nil {
-		t.Fatalf("Unexpected errors when scheduling task - %s", err)
+	waitForSignal(t, started, testTimeout, "first single-instance execution did not start")
+	assertNoSignal(t, ran, testNoRunTimeout, "another execution ran while the first was blocked")
+	if got := atomic.LoadInt32(&runs); got != 1 {
+		t.Fatalf("expected one blocked execution, got %d", got)
 	}
-	defer scheduler.Del(id)
-
+	releaseOnce.Do(func() { close(release) })
 	for i := 0; i < 4; i++ {
-		select {
-		case <-doneCh:
-		case e := <-errCh:
-			t.Fatalf("Error function was called - %s", e)
-		case <-time.After(testTimeout):
-			t.Fatalf(
-				"Task was not called more than once successfully - count %d",
-				atomic.LoadInt32(&completedRuns),
-			)
-		}
+		waitForSignal(t, ran, testTimeout, "single-instance task did not continue after release")
 	}
 }
 

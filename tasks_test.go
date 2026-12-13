@@ -722,9 +722,9 @@ func TestSchedulerDoesntRun(t *testing.T) {
 	t.Run("Verify Tasks Dont run when Deleted during execution", func(t *testing.T) {
 		startedCtx, started := context.WithCancel(context.Background())
 		releaseCtx, release := context.WithCancel(context.Background())
+		defer release()
 		finishedCtx, finished := context.WithCancel(context.Background())
-		errCtx, errCancel := context.WithCancel(context.Background())
-		defer errCancel()
+		errCh := make(chan error, 1)
 
 		var runCount int32
 		var deleted uint32
@@ -747,8 +747,11 @@ func TestSchedulerDoesntRun(t *testing.T) {
 
 				return nil
 			},
-			ErrFunc: func(_ error) {
-				errCancel()
+			ErrFunc: func(err error) {
+				select {
+				case errCh <- err:
+				default:
+				}
 			},
 		})
 		if err != nil {
@@ -773,8 +776,8 @@ func TestSchedulerDoesntRun(t *testing.T) {
 		}
 
 		select {
-		case <-errCtx.Done():
-			t.Fatalf("Task executed again after delete")
+		case err := <-errCh:
+			t.Fatalf("Task executed again after delete: %v", err)
 		case <-time.After(testNoRunTimeout):
 		}
 	})
@@ -1093,123 +1096,103 @@ func TestRunOnceDeletesAfterErrorHandler(t *testing.T) {
 }
 
 func TestTaskPanicsReturnSentinelError(t *testing.T) {
-	tests := []struct {
-		name             string
-		task             *Task
-		wantDetail       string
-		attachErrHandler func(*testing.T, *Task, chan struct{}, string)
-	}{
-		{
-			name:       "TaskFunc",
-			wantDetail: "task func panic",
-			task: &Task{
-				Interval: testInterval,
-				TaskFunc: func() error {
-					panic("task func panic")
-				},
-			},
-			attachErrHandler: attachPanicErrFunc,
-		},
-		{
-			name:       "FuncWithTaskContext",
-			wantDetail: "task context panic",
-			task: &Task{
-				Interval:    testInterval,
-				TaskContext: TaskContext{Context: context.Background()},
-				FuncWithTaskContext: func(_ TaskContext) error {
-					panic("task context panic")
-				},
-			},
-			attachErrHandler: attachPanicErrFuncWithTaskContext,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			scheduler := New()
-			defer scheduler.Stop()
-
-			doneCh := make(chan struct{}, 1)
-			tc.attachErrHandler(t, tc.task, doneCh, tc.wantDetail)
-
-			_, err := scheduler.Add(tc.task)
-			if err != nil {
-				t.Fatalf("Unexpected errors when scheduling task - %s", err)
+	for _, withContext := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with context=%t", withContext), func(t *testing.T) {
+			scheduler := newTestScheduler(t)
+			const detail = "task callback panic"
+			ctx := context.Background()
+			type panicResult struct {
+				err error
+				ctx context.Context
 			}
-
-			waitForSignal(
-				t,
-				doneCh,
-				testTimeout,
-				"expected panic to be reported through error callback",
-			)
+			result := make(chan panicResult, 1)
+			task := &Task{Interval: testInterval, RunOnce: true}
+			if withContext {
+				task.TaskContext = TaskContext{Context: ctx}
+				task.FuncWithTaskContext = func(TaskContext) error { panic(detail) }
+				task.ErrFuncWithTaskContext = func(taskCtx TaskContext, err error) {
+					select {
+					case result <- panicResult{err: err, ctx: taskCtx.Context}:
+					default:
+					}
+				}
+			} else {
+				task.TaskFunc = func() error { panic(detail) }
+				task.ErrFunc = func(err error) {
+					select {
+					case result <- panicResult{err: err}:
+					default:
+					}
+				}
+			}
+			id := mustAddTask(t, scheduler, task)
+			select {
+			case got := <-result:
+				assertTaskPanicError(t, got.err, detail)
+				if withContext && got.ctx != ctx {
+					t.Errorf("expected error handler context %v, got %v", ctx, got.ctx)
+				}
+			case <-time.After(testTimeout):
+				t.Fatal("expected panic to be reported through error callback")
+			}
+			eventually(t, testTimeout, func() bool {
+				_, err := scheduler.Lookup(id)
+				return errors.Is(err, ErrTaskNotFound)
+			}, "panic callback lifecycle did not complete")
 		})
 	}
 }
 
 func TestErrFuncPanicsAreRecovered(t *testing.T) {
-	tests := []struct {
-		name             string
-		task             *Task
-		attachErrHandler func(*testing.T, *Task, chan struct{})
-	}{
-		{
-			name: "ErrFunc",
-			task: &Task{
-				Interval: testInterval,
-				TaskFunc: func() error {
-					return fmt.Errorf("task failed")
-				},
-			},
-			attachErrHandler: attachPanickingErrFunc,
-		},
-		{
-			name: "ErrFuncWithTaskContext",
-			task: &Task{
-				Interval:    testInterval,
-				TaskContext: TaskContext{Context: context.Background()},
-				FuncWithTaskContext: func(_ TaskContext) error {
-					return fmt.Errorf("task context failed")
-				},
-			},
-			attachErrHandler: attachPanickingErrFuncWithTaskContext,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			scheduler := New()
-			defer scheduler.Stop()
-
-			errHandled := make(chan struct{}, 1)
-			followUpRan := make(chan struct{}, 1)
-
-			tc.attachErrHandler(t, tc.task, errHandled)
-
-			_, err := scheduler.Add(tc.task)
-			if err != nil {
-				t.Fatalf("Unexpected errors when scheduling task - %s", err)
+	for _, withContext := range []bool{false, true} {
+		t.Run(fmt.Sprintf("with context=%t", withContext), func(t *testing.T) {
+			scheduler := newTestScheduler(t)
+			wantErr := errors.New("task failed")
+			errHandled := make(chan error, 1)
+			handler := func(err error) {
+				select {
+				case errHandled <- err:
+				default:
+				}
+				panic("error handler panic")
 			}
+			task := &Task{Interval: testInterval, RunOnce: true}
+			if withContext {
+				task.TaskContext = TaskContext{Context: context.Background()}
+				task.FuncWithTaskContext = func(TaskContext) error { return wantErr }
+				task.ErrFuncWithTaskContext = func(_ TaskContext, err error) { handler(err) }
+			} else {
+				task.TaskFunc = func() error { return wantErr }
+				task.ErrFunc = handler
+			}
+			id := mustAddTask(t, scheduler, task)
+			select {
+			case got := <-errHandled:
+				if !errors.Is(got, wantErr) {
+					t.Fatalf("expected error handler to receive %v, got %v", wantErr, got)
+				}
+			case <-time.After(testTimeout):
+				t.Fatal("expected error handler to run")
+			}
+			// RunOnce deletion follows the recovered handler, so notification alone is insufficient.
+			eventually(t, testTimeout, func() bool {
+				_, err := scheduler.Lookup(id)
+				return errors.Is(err, ErrTaskNotFound)
+			}, "panicking error handler lifecycle did not complete")
 
-			waitForSignal(t, errHandled, testTimeout, "expected error handler to run")
-
-			_, err = scheduler.Add(&Task{
+			followUpRan := make(chan struct{}, 1)
+			mustAddTask(t, scheduler, &Task{
 				Interval: testInterval,
+				RunOnce:  true,
 				TaskFunc: func() error {
-					followUpRan <- struct{}{}
+					select {
+					case followUpRan <- struct{}{}:
+					default:
+					}
 					return nil
 				},
 			})
-			if err != nil {
-				t.Fatalf("Unexpected errors when scheduling follow-up task - %s", err)
-			}
-
-			waitForSignal(
-				t,
-				followUpRan,
-				testTimeout,
-				"expected scheduler to keep running after recovered panic",
-			)
+			waitForSignal(t, followUpRan, testTimeout, "expected scheduler to keep running after recovered panic")
 		})
 	}
 }
@@ -1335,68 +1318,14 @@ func assertTaskHasNoRuntimeState(t *testing.T, task *Task) {
 	}
 }
 
-func attachPanicErrFunc(t *testing.T, task *Task, doneCh chan struct{}, wantDetail string) {
-	t.Helper()
-
-	task.ErrFunc = func(err error) {
-		assertTaskPanicError(t, err, wantDetail)
-		doneCh <- struct{}{}
-	}
-}
-
-func attachPanicErrFuncWithTaskContext(
-	t *testing.T,
-	task *Task,
-	doneCh chan struct{},
-	wantDetail string,
-) {
-	t.Helper()
-
-	task.ErrFuncWithTaskContext = func(taskCtx TaskContext, err error) {
-		if taskCtx.Context == nil {
-			t.Errorf("expected task context to be preserved")
-		}
-		assertTaskPanicError(t, err, wantDetail)
-		doneCh <- struct{}{}
-	}
-}
-
 func assertTaskPanicError(t *testing.T, err error, wantDetail string) {
 	t.Helper()
 
 	if !errors.Is(err, ErrTaskPanic) {
-		t.Errorf("expected ErrTaskPanic, got %v", err)
+		t.Fatalf("expected ErrTaskPanic, got %v", err)
 	}
 	if !strings.Contains(err.Error(), wantDetail) {
 		t.Errorf("expected panic detail in error, got %q", err.Error())
-	}
-}
-
-func attachPanickingErrFunc(t *testing.T, task *Task, errHandled chan struct{}) {
-	t.Helper()
-
-	task.ErrFunc = func(err error) {
-		if err == nil {
-			t.Errorf("expected non-nil error")
-		}
-		defer func() {
-			errHandled <- struct{}{}
-			panic("err func panic")
-		}()
-	}
-}
-
-func attachPanickingErrFuncWithTaskContext(t *testing.T, task *Task, errHandled chan struct{}) {
-	t.Helper()
-
-	task.ErrFuncWithTaskContext = func(_ TaskContext, err error) {
-		if err == nil {
-			t.Errorf("expected non-nil error")
-		}
-		defer func() {
-			errHandled <- struct{}{}
-			panic("err func with context panic")
-		}()
 	}
 }
 

@@ -32,7 +32,7 @@ func TestScheduledCallbackContracts(t *testing.T) {
 			got.task, got.taskContext = "context", ctx
 			return wantErr
 		},
-		ErrFunc: func(err error) {
+		ErrFunc: func(error) {
 			fallback <- "ErrFunc"
 		},
 		ErrFuncWithTaskContext: func(ctx TaskContext, err error) {

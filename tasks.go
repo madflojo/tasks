@@ -189,7 +189,8 @@ type Task struct {
 	// ErrFunc allows users to define a function that is called when tasks return an error. If ErrFunc and
 	// ErrFuncWithTaskContext are nil, errors from tasks will be ignored. Panics are recovered and ignored.
 	//
-	// Either ErrFunc or ErrFuncWithTaskContext must be defined. If both are defined, ErrFuncWithTaskContext will be used.
+	// Error handlers are optional. If both ErrFunc and ErrFuncWithTaskContext are defined, ErrFuncWithTaskContext will be
+	// used.
 	ErrFunc func(error)
 
 	// FuncWithTaskContext is a user defined function to execute as part of this task. This function is used in
@@ -204,7 +205,8 @@ type Task struct {
 	// of ErrFunc with the difference in that it will pass the user defined context from the Task configurations.
 	// Panics are recovered and ignored.
 	//
-	// Either ErrFunc or ErrFuncWithTaskContext must be defined. If both are defined, ErrFuncWithTaskContext will be used.
+	// Error handlers are optional. If both ErrFunc and ErrFuncWithTaskContext are defined, ErrFuncWithTaskContext will be
+	// used.
 	ErrFuncWithTaskContext func(TaskContext, error)
 
 	// mu protects scheduler-owned runtime state.

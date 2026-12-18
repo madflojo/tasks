@@ -142,7 +142,7 @@ id, err := scheduler.Add(&tasks.Task{
     return nil
   },
   ErrFunc: func(e error) {
-    log.Printf("An error occurred when executing task %s - %s", id, e)
+    log.Printf("An error occurred when executing a task - %s", e)
   },
 })
 if err != nil {

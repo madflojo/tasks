@@ -67,7 +67,7 @@ define a function that is called when a task returns an error. The below example
 error occurs.
 
 	// Add a task with custom error handling
-	id, err := scheduler.Add(&tasks.Task{
+	_, err := scheduler.Add(&tasks.Task{
 		Interval: time.Duration(30 * time.Second),
 		TaskFunc: func() error {
 			// Put your logic here

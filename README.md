@@ -135,7 +135,7 @@ If both `ErrFunc` and `ErrFuncWithTaskContext` are set, `ErrFuncWithTaskContext`
 
 ```go
 // Add a task with custom error handling
-id, err := scheduler.Add(&tasks.Task{
+_, err := scheduler.Add(&tasks.Task{
   Interval: 30 * time.Second,
   TaskFunc: func() error {
     // Put your logic here

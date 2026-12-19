@@ -135,14 +135,14 @@ If both `ErrFunc` and `ErrFuncWithTaskContext` are set, `ErrFuncWithTaskContext`
 
 ```go
 // Add a task with custom error handling
-id, err := scheduler.Add(&tasks.Task{
+_, err := scheduler.Add(&tasks.Task{
   Interval: 30 * time.Second,
   TaskFunc: func() error {
     // Put your logic here
     return nil
   },
   ErrFunc: func(e error) {
-    log.Printf("An error occurred when executing task %s - %s", id, e)
+    log.Printf("An error occurred when executing a task - %s", e)
   },
 })
 if err != nil {

@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.3.3](https://github.com/madflojo/tasks/compare/v1.3.2...v1.3.3) (2026-12-19)
+
+
+### Documentation
+
+* retire the Go Report Card badge ([#100](https://github.com/madflojo/tasks/issues/100)) ([6241b78](https://github.com/madflojo/tasks/commit/6241b78c9d63fd2a57a5e4814ff5f4ece78dcc89))
+* **tasks:** fix error handler example ([#99](https://github.com/madflojo/tasks/issues/99)) ([9ef9b45](https://github.com/madflojo/tasks/commit/9ef9b4549a887898531b9254fef24c499003167c))
+
+
+### Tests
+
+* **scheduler:** cover Stop removing all tasks - Testing Hunter ([bd17b6c](https://github.com/madflojo/tasks/commit/bd17b6c95dc93427393bd73a77b37c0fc64f273f))
+* **scheduler:** simplify execution and timing cases ([#94](https://github.com/madflojo/tasks/issues/94)) ([e225c69](https://github.com/madflojo/tasks/commit/e225c69f90c92b598e105c758e46c6a5b83d5e7e))
+* **scheduler:** verify callback precedence and task copies ([#93](https://github.com/madflojo/tasks/issues/93)) ([cd185cc](https://github.com/madflojo/tasks/commit/cd185cc0f09b490a6b84d144239c75fb67ffcaeb))
+* **scheduler:** wait for panic handling to finish ([#92](https://github.com/madflojo/tasks/issues/92)) ([85c26e7](https://github.com/madflojo/tasks/commit/85c26e75ffcfba90b27f4f4e74e4722cbdec7f8f))
+
+
+### Continuous Integration
+
+* **dependabot:** check for updates daily ([9c130cd](https://github.com/madflojo/tasks/commit/9c130cd66f49f6d3cb3228377b9e6d1d1e10b947))
+* **deps:** bump actions/setup-go from 7.0.0 to 7.1.0 ([53f0e92](https://github.com/madflojo/tasks/commit/53f0e9265aa34605a47f7c589e2f28946ad31136))
+* **deps:** bump actions/setup-node from 7.1.0 to 7.2.0 ([#91](https://github.com/madflojo/tasks/issues/91)) ([d1cf13d](https://github.com/madflojo/tasks/commit/d1cf13d31a85b15ea9e11a7a7620dce54e537297))
+* standardize repository maintenance ([c29340c](https://github.com/madflojo/tasks/commit/c29340c151dda213d1b45242fd6740fad5238be3))
+
 ## [1.3.2](https://github.com/madflojo/tasks/compare/v1.3.1...v1.3.2) (2026-11-01)
 
 

@@ -1,4 +1,3 @@
-# Generated gh-aw workflows are updated by regeneration, not standalone action pin bumps.
 version: 2
 updates:
   - package-ecosystem: gomod
@@ -11,13 +10,9 @@ updates:
     directory: /
     schedule:
       interval: daily
-    ignore:
-      - dependency-name: github/gh-aw-actions/setup
     commit-message:
       prefix: ci
       include: scope
-    exclude-paths:
-      - .github/workflows/*.lock.yml
   - package-ecosystem: npm
     directory: /.github/commitlint
     schedule:
